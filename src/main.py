@@ -143,7 +143,10 @@ async def iniciar_sesion(page, browser):
             raise RuntimeError("Configura FUVEX_USER y FUVEX_PASS en .env para iniciar sesion.")
         await campos_usuario.fill(usuario)
         await page.locator("input[type='password']").fill(clave)
-        await page.locator("button[type='submit']").click()
+        await page.locator("button[type='submit']").click(
+            no_wait_after=True,
+            timeout=10000,
+        )
 
     boton_google = page.get_by_text(re.compile(r"Iniciar sesi.n con Google", re.I)).first
     try:
@@ -155,7 +158,7 @@ async def iniciar_sesion(page, browser):
             f"No aparecio el boton 'Iniciar sesion con Google'. URL actual: {page.url}"
         ) from exc
 
-    await boton_google.click()
+    await boton_google.click(no_wait_after=True, timeout=10000)
     await _seleccionar_cuenta_google(
         browser, os.getenv("GOOGLE_ACCOUNT_EMAIL", "").strip()
     )
