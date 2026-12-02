@@ -2,11 +2,13 @@ import asyncio
 import os
 import random
 import re
+import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from playwright.async_api import async_playwright
+from src.accounts import CuentaFuvex, seleccionar_cuenta
 from src.heylocate_helper import consultar_operadora
 
 load_dotenv()
@@ -39,22 +41,38 @@ LOGIN_URL = "https://fuvexbn.a365.com.pe:7443/index.php"
 MENU_PATTERN = re.compile(r"/menu\.php(?:$|[?#])", re.I)
 LOCAL_APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
 BRAVE_USER_DATA = Path(
-    os.getenv("BRAVE_USER_DATA", str(LOCAL_APP_DATA / "BraveSoftware" / "Brave-Browser" / "User Data"))
+    os.getenv("BRAVE_USER_DATA", "").strip()
+    or str(LOCAL_APP_DATA / "BraveSoftware" / "Brave-Browser" / "User Data")
 )
-_CUENTA_GOOGLE_CONSULTADA = False
 
 
 class ContextoNavegadorCerradoError(RuntimeError):
     """El navegador cerró su contexto y no puede recuperar la sesión."""
 
 
+class GoogleLoginManualRequeridoError(RuntimeError):
+    """Google rechazó el inicio de sesión desde el navegador automatizado."""
+
+
 def encontrar_brave():
     configurado = os.getenv("BRAVE_PATH")
     posibles_rutas = [
         Path(configurado) if configurado else None,
-        LOCAL_APP_DATA / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
-        Path(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
-        Path(r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        LOCAL_APP_DATA
+        / "BraveSoftware"
+        / "Brave-Browser"
+        / "Application"
+        / "brave.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "BraveSoftware"
+        / "Brave-Browser"
+        / "Application"
+        / "brave.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "BraveSoftware"
+        / "Brave-Browser"
+        / "Application"
+        / "brave.exe",
     ]
     return next((ruta for ruta in posibles_rutas if ruta and ruta.is_file()), None)
 
@@ -72,31 +90,16 @@ def intervalo_aviso_google():
         ) from exc
 
 
-def _preguntar_cuenta_google():
-    cuenta_configurada = os.getenv("GOOGLE_ACCOUNT_EMAIL", "").strip()
-    sugerencia = (
-        f"Enter = {cuenta_configurada}"
-        if cuenta_configurada
-        else "Enter = elegir en Brave"
-    )
-    try:
-        cuenta_elegida = input(
-            "Cuenta de Google para Fuvex (escribe el correo; "
-            f"{sugerencia}): "
-        ).strip()
-    except EOFError:
-        cuenta_elegida = ""
-
-    cuenta = cuenta_elegida or cuenta_configurada
-    if cuenta:
-        os.environ["GOOGLE_ACCOUNT_EMAIL"] = cuenta
-    else:
-        os.environ.pop("GOOGLE_ACCOUNT_EMAIL", None)
-    return cuenta
-
-
 def _url_sin_parametros(url):
     return urlsplit(url)._replace(query="", fragment="").geturl()
+
+
+def _google_rechaza_navegador(url):
+    direccion = urlsplit(url)
+    return (
+        (direccion.hostname or "").lower() == "accounts.google.com"
+        and "/signin/rejected" in direccion.path.lower()
+    )
 
 
 async def _seleccionar_cuenta_google(browser, correo, timeout=15):
@@ -175,6 +178,11 @@ async def iniciar_sesion(page, browser):
             )
 
         for candidate in paginas:
+            if _google_rechaza_navegador(candidate.url):
+                raise GoogleLoginManualRequeridoError(
+                    "Google rechazó el inicio de sesión desde el navegador "
+                    "automatizado. Se requiere completar el acceso en Brave normal."
+                )
             try:
                 if not MENU_PATTERN.search(candidate.url) or await pagina_pide_google(candidate):
                     continue
@@ -357,6 +365,8 @@ async def esperar_sesion_fuvex(browser, sesion_requerida, session_lock=None):
                 if not sesion_requerida.is_set():
                     return
             except ContextoNavegadorCerradoError:
+                raise
+            except GoogleLoginManualRequeridoError:
                 raise
             except Exception as exc:
                 if _es_cierre_navegador(exc):
@@ -694,6 +704,9 @@ async def proceso_registros(
         except ContextoNavegadorCerradoError:
             registro_inicializado.set()
             raise
+        except GoogleLoginManualRequeridoError:
+            registro_inicializado.set()
+            raise
         except Exception as exc:
             registro_inicializado.set()
             print(f"[!] No pude revisar filtros aprobados: {exc}")
@@ -805,6 +818,8 @@ async def proceso_registros(
                 continue
             except ContextoNavegadorCerradoError:
                 raise
+            except GoogleLoginManualRequeridoError:
+                raise
             except Exception as exc:
                 print(f"[!] Fallo el registro del DNI {dni}: {exc}")
                 continue
@@ -845,24 +860,23 @@ async def proceso_registros(
         await asyncio.sleep(intervalo_revision)
 
 
-async def _ejecutar_una_vez():
-    global _CUENTA_GOOGLE_CONSULTADA
-    if not _CUENTA_GOOGLE_CONSULTADA:
-        await asyncio.to_thread(_preguntar_cuenta_google)
-        _CUENTA_GOOGLE_CONSULTADA = True
-
+async def _ejecutar_una_vez(cuenta: CuentaFuvex):
     brave_exe = encontrar_brave()
     if brave_exe is None:
-        raise FileNotFoundError("No se encontro brave.exe. Configura BRAVE_PATH en .env.")
+        raise FileNotFoundError(
+            "No se encontro brave.exe. Configura BRAVE_PATH en .env."
+        )
     if not BRAVE_USER_DATA.is_dir():
-        raise FileNotFoundError(f"No se encontro el perfil de Brave: {BRAVE_USER_DATA}")
+        raise FileNotFoundError(
+            f"No se encontro el perfil de Brave: {BRAVE_USER_DATA}"
+        )
 
     async with async_playwright() as p:
-        # Cierra Brave antes de ejecutar: el perfil persistente no puede abrirse dos veces.
         browser = await p.chromium.launch_persistent_context(
             user_data_dir=str(BRAVE_USER_DATA),
             executable_path=str(brave_exe),
             headless=False,
+            chromium_sandbox=True,
         )
         proceso_registro = None
         try:
@@ -1062,6 +1076,8 @@ async def _ejecutar_una_vez():
                         print(f"[!] {exc}")
                         await esperar_sesion_fuvex(browser, sesion_requerida, session_lock)
                         break
+                    except GoogleLoginManualRequeridoError:
+                        raise
                     except ValueError as exc:
                         fallos_navegacion = 0
                         dnis_enviados_en_esta_sesion.add(cliente_dni)
@@ -1131,6 +1147,45 @@ async def _ejecutar_una_vez():
                 pass
 
 
+async def _autenticar_google_en_brave_normal():
+    brave_exe = encontrar_brave()
+    if brave_exe is None:
+        raise FileNotFoundError(
+            "No se encontro brave.exe para completar el acceso manual."
+        )
+    if not BRAVE_USER_DATA.is_dir():
+        raise FileNotFoundError(
+            f"No se encontro el perfil de Brave: {BRAVE_USER_DATA}"
+        )
+    try:
+        subprocess.Popen(
+            [
+                str(brave_exe),
+                f"--user-data-dir={BRAVE_USER_DATA}",
+                LOGIN_URL,
+            ]
+        )
+    except OSError as exc:
+        raise RuntimeError(
+            f"No se pudo abrir Brave normal para iniciar sesión: {exc}"
+        ) from exc
+
+    print(
+        "[!] Completa el inicio de sesión de Fuvex en la ventana nueva de Brave. "
+        "Cuando llegues al menú de Fuvex, cierra esa ventana y vuelve aquí."
+    )
+    try:
+        await asyncio.to_thread(
+            input,
+            "Presiona Enter después de cerrar la ventana de Brave para continuar: ",
+        )
+    except EOFError as exc:
+        raise RuntimeError(
+            "No hay una terminal disponible para confirmar el acceso. "
+            "Completa el inicio de sesión, cierra Brave y vuelve a ejecutar el programa."
+        ) from exc
+
+
 def _es_cierre_navegador(exc):
     mensaje = str(exc).lower()
     return any(
@@ -1144,11 +1199,27 @@ def _es_cierre_navegador(exc):
 
 
 async def main():
+    cuenta = seleccionar_cuenta()
+    if cuenta is None:
+        print("[*] Inicio cancelado; no se abrió Brave.")
+        return
+    os.environ["FUVEX_USER"] = cuenta.usuario
+    os.environ["FUVEX_PASS"] = cuenta.contrasena
+    if cuenta.correo_google:
+        os.environ["GOOGLE_ACCOUNT_EMAIL"] = cuenta.correo_google
+    else:
+        os.environ.pop("GOOGLE_ACCOUNT_EMAIL", None)
+
     espera_reinicio = 5
     while True:
         try:
-            await _ejecutar_una_vez()
+            await _ejecutar_una_vez(cuenta)
             raise RuntimeError("El ciclo principal termino inesperadamente.")
+        except GoogleLoginManualRequeridoError as exc:
+            print(f"[!] {exc}")
+            await _autenticar_google_en_brave_normal()
+            espera_reinicio = 5
+            continue
         except ContextoNavegadorCerradoError as exc:
             print(
                 f"[!] {exc} Se intentara reabrir Brave en "

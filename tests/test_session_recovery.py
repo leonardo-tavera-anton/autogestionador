@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from src import main
@@ -69,26 +70,6 @@ class FakeBrowser:
 
 
 class SessionRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    def test_google_account_prompt_uses_typed_account_without_saving_it(self):
-        with (
-            patch.dict(main.os.environ, {}, clear=True),
-            patch("builtins.input", return_value="mom@example.com"),
-        ):
-            account = main._preguntar_cuenta_google()
-
-            self.assertEqual(account, "mom@example.com")
-            self.assertEqual(
-                main.os.environ["GOOGLE_ACCOUNT_EMAIL"], "mom@example.com"
-            )
-
-    def test_google_account_prompt_falls_back_to_manual_selection(self):
-        with (
-            patch.dict(main.os.environ, {}, clear=True),
-            patch("builtins.input", return_value=""),
-        ):
-            self.assertEqual(main._preguntar_cuenta_google(), "")
-            self.assertNotIn("GOOGLE_ACCOUNT_EMAIL", main.os.environ)
-
     async def test_google_account_selector_clicks_only_configured_email(self):
         account = Mock()
         account.count = AsyncMock(return_value=1)
@@ -129,6 +110,52 @@ class SessionRecoveryTests(unittest.IsolatedAsyncioTestCase):
             "https://accounts.google.com/v3/signin/accountchooser",
         )
         self.assertFalse(_url_solicita_inicio_sesion(main.FILTER_URL))
+
+    def test_google_rejected_signin_route_is_detected(self):
+        self.assertTrue(
+            main._google_rechaza_navegador(
+                "https://accounts.google.com/v3/signin/rejected?flow=oauth"
+            )
+        )
+        self.assertFalse(main._google_rechaza_navegador(main.FILTER_URL))
+
+    async def test_manual_google_login_opens_brave_with_existing_profile(self):
+        async def fake_to_thread(function, prompt):
+            self.assertIs(function, input)
+            self.assertIn("Presiona Enter", prompt)
+
+        with (
+            patch.object(
+                main, "encontrar_brave", return_value=Path("C:/Brave/brave.exe")
+            ),
+            patch.object(main, "BRAVE_USER_DATA", Path("C:/Brave/User Data")),
+            patch.object(Path, "is_dir", return_value=True),
+            patch.object(main.subprocess, "Popen") as launch,
+            patch.object(main.asyncio, "to_thread", side_effect=fake_to_thread),
+        ):
+            await main._autenticar_google_en_brave_normal()
+
+        launch.assert_called_once_with(
+            [
+                str(Path("C:/Brave/brave.exe")),
+                f"--user-data-dir={Path('C:/Brave/User Data')}",
+                main.LOGIN_URL,
+            ]
+        )
+
+    async def test_manual_google_login_does_not_create_a_new_brave_profile(self):
+        with (
+            patch.object(
+                main, "encontrar_brave", return_value=Path("C:/Brave/brave.exe")
+            ),
+            patch.object(main, "BRAVE_USER_DATA", Path("C:/Brave/Missing User Data")),
+            patch.object(Path, "is_dir", return_value=False),
+            patch.object(main.subprocess, "Popen") as launch,
+        ):
+            with self.assertRaises(FileNotFoundError):
+                await main._autenticar_google_en_brave_normal()
+
+        launch.assert_not_called()
 
     async def test_filter_redirect_to_google_requests_session_recovery(self):
         page = FakePage(main.FILTER_URL, authenticated=True)
@@ -195,23 +222,83 @@ class SessionRecoveryTests(unittest.IsolatedAsyncioTestCase):
         page.get_by_role.assert_not_called()
 
     async def test_main_restarts_after_browser_context_closes(self):
+        cuenta = main.CuentaFuvex(
+            "profile-id",
+            "Test",
+            "12345678",
+            "password",
+            "test@example.com",
+        )
+        observed_environment = []
+
+        async def run_selected_account(selected_account):
+            observed_environment.append(
+                (
+                    selected_account,
+                    main.os.environ["FUVEX_USER"],
+                    main.os.environ["FUVEX_PASS"],
+                    main.os.environ["GOOGLE_ACCOUNT_EMAIL"],
+                )
+            )
+            if len(observed_environment) == 1:
+                raise main.ContextoNavegadorCerradoError("context closed")
+            raise asyncio.CancelledError
+
         with (
+            patch.dict(main.os.environ, {}, clear=False),
+            patch.object(
+                main,
+                "seleccionar_cuenta",
+                return_value=cuenta,
+            ),
             patch.object(
                 main,
                 "_ejecutar_una_vez",
                 new_callable=AsyncMock,
-                side_effect=[
-                    main.ContextoNavegadorCerradoError("context closed"),
-                    asyncio.CancelledError,
-                ],
-            ) as run_once,
+                side_effect=run_selected_account,
+            ) as run_mock,
             patch.object(main.asyncio, "sleep", new_callable=AsyncMock) as sleep,
         ):
             with self.assertRaises(asyncio.CancelledError):
                 await main.main()
 
-        self.assertEqual(run_once.await_count, 2)
+        self.assertEqual(run_mock.await_count, 2)
+        self.assertEqual(
+            observed_environment,
+            [
+                (cuenta, "12345678", "password", "test@example.com"),
+                (cuenta, "12345678", "password", "test@example.com"),
+            ],
+        )
         sleep.assert_awaited_once_with(5)
+
+    async def test_main_uses_manual_brave_after_google_rejects_automation(self):
+        account = main.CuentaFuvex(
+            "profile-id", "Test", "12345678", "password", "test@example.com"
+        )
+        with (
+            patch.dict(main.os.environ, {}, clear=False),
+            patch.object(main, "seleccionar_cuenta", return_value=account),
+            patch.object(
+                main,
+                "_ejecutar_una_vez",
+                new_callable=AsyncMock,
+                side_effect=[
+                    main.GoogleLoginManualRequeridoError("Google rejected automation"),
+                    asyncio.CancelledError,
+                ],
+            ) as run_once,
+            patch.object(
+                main,
+                "_autenticar_google_en_brave_normal",
+                new_callable=AsyncMock,
+            ) as manual_login,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await main.main()
+
+        self.assertEqual(run_once.await_count, 2)
+        manual_login.assert_awaited_once_with()
 
     def test_existing_filter_message_is_classified_separately(self):
         message = (

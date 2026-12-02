@@ -16,13 +16,21 @@ el proceso intentara restaurar la sesion cada minuto y continuara al confirmar
 el acceso. Google puede requerir que vuelvas a elegir la cuenta o completes una
 verificacion manual.
 
-Al iniciar, el programa pregunta qué correo de Google se debe usar. Escribe el
-correo para seleccionarlo automáticamente cuando Google muestre sus cuentas.
-Pulsa Enter para usar GOOGLE_ACCOUNT_EMAIL si ya está configurado localmente, o
-para elegir la cuenta manualmente en Brave. Esta elección solo se usa en este
-dispositivo y no se guarda en Git. La contraseña y cualquier verificación siguen
-siendo gestionadas por Google.
+Si Google rechaza el navegador automatizado, el programa abrirá el perfil habitual
+de Brave en una ventana normal. Completa el acceso, espera al menú de Fuvex, cierra esa
+ventana y pulsa Enter en la terminal para reanudar la automatización.
 
-El programa conserva el perfil local de Brave para mantener la sesión. Si Fuvex
-ya tiene una sesión activa, la mantiene y no fuerza un cierre de sesión; el correo
-elegido se aplica cuando Google vuelva a pedir autenticación.
+Antes de abrir Brave aparece una ventana para elegir, agregar, editar o eliminar
+perfiles de Fuvex. En cada computadora hay que agregar sus cuentas una sola vez.
+Se guarda el DNI/usuario y la contraseña en Windows Credential Manager; el correo
+de Google y el nombre del perfil se guardan en la carpeta local de Autogestionador.
+Nada de eso se sincroniza mediante Git. Si FUVEX_USER, FUVEX_PASS o
+GOOGLE_ACCOUNT_EMAIL están en .env, se usan como valores iniciales al agregar una
+cuenta; la contraseña seleccionada se toma del almacén seguro.
+
+Se reutiliza el perfil habitual de Brave en
+%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data para conservar las sesiones
+existentes de Google y Fuvex. Las cuentas usadas en el mismo equipo comparten
+ese perfil del navegador; cada equipo mantiene sus sesiones localmente. Cierra
+Brave antes de ejecutar el programa. Si el perfil no existe, el programa se
+detiene en vez de crear uno vacío.
