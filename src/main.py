@@ -41,6 +41,7 @@ LOCAL_APP_DATA = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "
 BRAVE_USER_DATA = Path(
     os.getenv("BRAVE_USER_DATA", str(LOCAL_APP_DATA / "BraveSoftware" / "Brave-Browser" / "User Data"))
 )
+_CUENTA_GOOGLE_CONSULTADA = False
 
 
 class ContextoNavegadorCerradoError(RuntimeError):
@@ -69,6 +70,29 @@ def intervalo_aviso_google():
         raise RuntimeError(
             "GOOGLE_LOGIN_REMINDER_SECONDS debe ser un numero entero."
         ) from exc
+
+
+def _preguntar_cuenta_google():
+    cuenta_configurada = os.getenv("GOOGLE_ACCOUNT_EMAIL", "").strip()
+    sugerencia = (
+        f"Enter = {cuenta_configurada}"
+        if cuenta_configurada
+        else "Enter = elegir en Brave"
+    )
+    try:
+        cuenta_elegida = input(
+            "Cuenta de Google para Fuvex (escribe el correo; "
+            f"{sugerencia}): "
+        ).strip()
+    except EOFError:
+        cuenta_elegida = ""
+
+    cuenta = cuenta_elegida or cuenta_configurada
+    if cuenta:
+        os.environ["GOOGLE_ACCOUNT_EMAIL"] = cuenta
+    else:
+        os.environ.pop("GOOGLE_ACCOUNT_EMAIL", None)
+    return cuenta
 
 
 def _url_sin_parametros(url):
@@ -822,6 +846,11 @@ async def proceso_registros(
 
 
 async def _ejecutar_una_vez():
+    global _CUENTA_GOOGLE_CONSULTADA
+    if not _CUENTA_GOOGLE_CONSULTADA:
+        await asyncio.to_thread(_preguntar_cuenta_google)
+        _CUENTA_GOOGLE_CONSULTADA = True
+
     brave_exe = encontrar_brave()
     if brave_exe is None:
         raise FileNotFoundError("No se encontro brave.exe. Configura BRAVE_PATH en .env.")

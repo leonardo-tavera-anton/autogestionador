@@ -69,6 +69,26 @@ class FakeBrowser:
 
 
 class SessionRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_google_account_prompt_uses_typed_account_without_saving_it(self):
+        with (
+            patch.dict(main.os.environ, {}, clear=True),
+            patch("builtins.input", return_value="mom@example.com"),
+        ):
+            account = main._preguntar_cuenta_google()
+
+            self.assertEqual(account, "mom@example.com")
+            self.assertEqual(
+                main.os.environ["GOOGLE_ACCOUNT_EMAIL"], "mom@example.com"
+            )
+
+    def test_google_account_prompt_falls_back_to_manual_selection(self):
+        with (
+            patch.dict(main.os.environ, {}, clear=True),
+            patch("builtins.input", return_value=""),
+        ):
+            self.assertEqual(main._preguntar_cuenta_google(), "")
+            self.assertNotIn("GOOGLE_ACCOUNT_EMAIL", main.os.environ)
+
     async def test_google_account_selector_clicks_only_configured_email(self):
         account = Mock()
         account.count = AsyncMock(return_value=1)

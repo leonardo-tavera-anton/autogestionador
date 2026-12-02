@@ -16,7 +16,13 @@ el proceso intentara restaurar la sesion cada minuto y continuara al confirmar
 el acceso. Google puede requerir que vuelvas a elegir la cuenta o completes una
 verificacion manual.
 
-Para seleccionar automaticamente una cuenta ya autorizada en el selector de
-Google, configura GOOGLE_ACCOUNT_EMAIL en el archivo local ignorado .env.local.
-La contraseña y cualquier verificacion adicional siguen siendo gestionadas
-por Google.
+Al iniciar, el programa pregunta qué correo de Google se debe usar. Escribe el
+correo para seleccionarlo automáticamente cuando Google muestre sus cuentas.
+Pulsa Enter para usar GOOGLE_ACCOUNT_EMAIL si ya está configurado localmente, o
+para elegir la cuenta manualmente en Brave. Esta elección solo se usa en este
+dispositivo y no se guarda en Git. La contraseña y cualquier verificación siguen
+siendo gestionadas por Google.
+
+El programa conserva el perfil local de Brave para mantener la sesión. Si Fuvex
+ya tiene una sesión activa, la mantiene y no fuerza un cierre de sesión; el correo
+elegido se aplica cuando Google vuelva a pedir autenticación.
