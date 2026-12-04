@@ -34,3 +34,9 @@ existentes de Google y Fuvex. Las cuentas usadas en el mismo equipo comparten
 ese perfil del navegador; cada equipo mantiene sus sesiones localmente. Cierra
 Brave antes de ejecutar el programa. Si el perfil no existe, el programa se
 detiene en vez de crear uno vacío.
+
+El filtrado lee clientes.historial en Supabase, un JSON con resultados por año y
+mes. Si el mes actual ya tiene resultado (0 o 1), no vuelve a filtrar al cliente
+ese mes. Un resultado rojo (0) lo excluye por tres meses desde el mes registrado.
+Un resultado verde (1) evita repetir el filtro ese mes, pero no confirma que se
+haya desembolsado un préstamo.

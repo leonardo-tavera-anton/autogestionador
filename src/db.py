@@ -1,5 +1,8 @@
+import json
 import os
 import re
+import unicodedata
+from datetime import date
 
 from dotenv import load_dotenv
 from supabase import create_client
@@ -41,6 +44,77 @@ def _celular_peruano(valor):
     return None
 
 
+def _normalizar_mes(valor):
+    texto = unicodedata.normalize("NFKD", str(valor))
+    texto = "".join(caracter for caracter in texto if not unicodedata.combining(caracter))
+    return texto.strip().lower()
+
+
+_MESES_HISTORIAL = {
+    "enero": 1,
+    "febrero": 2,
+    "marzo": 3,
+    "abril": 4,
+    "mayo": 5,
+    "junio": 6,
+    "julio": 7,
+    "agosto": 8,
+    "septiembre": 9,
+    "setiembre": 9,
+    "octubre": 10,
+    "noviembre": 11,
+    "diciembre": 12,
+}
+
+
+def _historial_permite_filtrar(historial, hoy=None):
+    """Evita repetir el mes actual y respeta tres meses tras un resultado rojo."""
+    if historial is None:
+        return True
+    if isinstance(historial, str):
+        try:
+            historial = json.loads(historial)
+        except json.JSONDecodeError as exc:
+            raise ValueError("El historial del cliente no contiene JSON válido.") from exc
+    if not isinstance(historial, dict):
+        raise ValueError("El historial del cliente debe ser un objeto JSON.")
+
+    fecha_actual = hoy or date.today()
+    meses_desde_resultado_rojo = 3
+    for anio_texto, meses in historial.items():
+        try:
+            anio = int(anio_texto)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"El historial contiene un año inválido: {anio_texto!r}."
+            ) from exc
+        if not isinstance(meses, dict):
+            raise ValueError(f"El historial del año {anio} debe ser un objeto JSON.")
+
+        for nombre_mes, resultado in meses.items():
+            if resultado is None:
+                continue
+            mes = _MESES_HISTORIAL.get(_normalizar_mes(nombre_mes))
+            if mes is None:
+                raise ValueError(
+                    f"El historial contiene un mes inválido: {nombre_mes!r}."
+                )
+            if resultado in (0, "0", False):
+                diferencia_meses = (
+                    (fecha_actual.year - anio) * 12 + fecha_actual.month - mes
+                )
+                if diferencia_meses < meses_desde_resultado_rojo:
+                    return False
+            elif resultado not in (1, "1", True):
+                raise ValueError(
+                    f"El resultado de historial para {nombre_mes} debe ser 0, 1 o null."
+                )
+            elif anio == fecha_actual.year and mes == fecha_actual.month:
+                return False
+
+    return True
+
+
 def obtener_pendientes(excluir_dnis=None, cantidad=2):
     """Lee hasta los mejores pendientes válidos de cada estado, mayor monto primero."""
     if cantidad <= 0:
@@ -55,7 +129,7 @@ def obtener_pendientes(excluir_dnis=None, cantidad=2):
         while True:
             consulta = (
                 supabase.table("clientes")
-                .select("dni,nombre,celular,monto,estado")
+                .select("dni,nombre,celular,monto,estado,historial")
                 .gte("monto", MONTO_MINIMO)
                 .lte("monto", 99999)
                 .order("monto", desc=True)
@@ -71,6 +145,10 @@ def obtener_pendientes(excluir_dnis=None, cantidad=2):
             pagina = datos if isinstance(datos, list) else []
             for fila in pagina:
                 if not isinstance(fila, dict):
+                    continue
+                if not _historial_permite_filtrar(
+                    fila.get("historial")
+                ):
                     continue
                 dni = str(fila.get("dni", "")).strip()
                 celular = _celular_peruano(fila.get("celular"))

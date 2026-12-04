@@ -60,6 +60,15 @@ valores se proponen inicialmente al agregar una cuenta.
 - Cierra todas las ventanas de Brave antes de iniciar el programa. Si Brave no
   encuentra el perfil habitual, detendrá el inicio en lugar de crear uno vacío.
 
+## Historial mensual de clientes
+
+El filtrado consulta `clientes.historial` en Supabase, un JSON organizado por año
+y mes. Si el mes actual ya tiene un resultado (`0` o `1`), no vuelve a enviar ese
+cliente a Fuvex durante el mismo mes. Un resultado rojo (`0`) lo excluye del
+filtrado hasta que hayan pasado tres meses desde ese mes; un resultado verde
+(`1`) evita repetir el filtro ese mes, pero no se interpreta como confirmación
+de que se desembolsó un préstamo.
+
 No agregues contraseñas ni claves reales a Git. `.env` está excluido por
 `.gitignore`; comparte solo `.env.example`, que contiene valores de ejemplo.
 
