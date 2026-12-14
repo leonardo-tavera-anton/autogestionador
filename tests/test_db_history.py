@@ -1,6 +1,9 @@
 import unittest
 from datetime import date
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from src import db
 from src.db import _historial_permite_filtrar
 
 
@@ -56,6 +59,57 @@ class HistorialClienteTests(unittest.TestCase):
                 {"2026": {"Mes desconocido": 0}},
                 hoy=date(2026, 12, 4),
             )
+
+    def test_pending_clients_without_valid_phone_are_not_returned(self):
+        rows = [
+            {"dni": "12345678", "nombre": "Sin número", "celular": None, "monto": 8000},
+            {"dni": "23456789", "nombre": "Vacío", "celular": " ", "monto": 9000},
+            {"dni": "34567890", "nombre": "Inválido", "celular": "12345", "monto": 10000},
+            {"dni": "45678901", "nombre": "Válido", "celular": "987654321", "monto": 11000},
+        ]
+
+        class FakeQuery:
+            def select(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def gte(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def lte(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def order(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def is_(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def eq(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def range(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def execute(self):
+                return SimpleNamespace(data=rows)
+
+        class FakeSupabase:
+            def table(self, _table):
+                del _table
+                return FakeQuery()
+
+        with patch.object(db, "supabase", FakeSupabase()):
+            clientes = db.obtener_pendientes(cantidad=10)
+
+        self.assertEqual([cliente["dni"] for cliente in clientes], ["45678901"])
+        self.assertEqual(clientes[0]["celular"], "987654321")
 
 
 if __name__ == "__main__":

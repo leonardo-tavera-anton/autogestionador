@@ -40,3 +40,6 @@ mes. Si el mes actual ya tiene resultado (0 o 1), no vuelve a filtrar al cliente
 ese mes. Un resultado rojo (0) lo excluye por tres meses desde el mes registrado.
 Un resultado verde (1) evita repetir el filtro ese mes, pero no confirma que se
 haya desembolsado un préstamo.
+
+Los clientes sin un número de teléfono peruano válido se omiten; nunca se envían
+a Fuvex para filtrar ni registrar.

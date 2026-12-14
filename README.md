@@ -69,6 +69,9 @@ filtrado hasta que hayan pasado tres meses desde ese mes; un resultado verde
 (`1`) evita repetir el filtro ese mes, pero no se interpreta como confirmación
 de que se desembolsó un préstamo.
 
+Los clientes sin un número de teléfono peruano válido se omiten y nunca se
+envían a Fuvex para filtrar o registrar.
+
 No agregues contraseñas ni claves reales a Git. `.env` está excluido por
 `.gitignore`; comparte solo `.env.example`, que contiene valores de ejemplo.
 
