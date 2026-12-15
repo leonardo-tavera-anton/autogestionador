@@ -67,10 +67,9 @@ _MESES_HISTORIAL = {
 }
 
 
-def _historial_permite_filtrar(historial, hoy=None):
-    """Evita repetir el mes actual y respeta tres meses tras un resultado rojo."""
+def _leer_historial_mensual(historial):
     if historial is None:
-        return True
+        return []
     if isinstance(historial, str):
         try:
             historial = json.loads(historial)
@@ -79,8 +78,7 @@ def _historial_permite_filtrar(historial, hoy=None):
     if not isinstance(historial, dict):
         raise ValueError("El historial del cliente debe ser un objeto JSON.")
 
-    fecha_actual = hoy or date.today()
-    meses_desde_resultado_rojo = 3
+    resultados = []
     for anio_texto, meses in historial.items():
         try:
             anio = int(anio_texto)
@@ -99,20 +97,41 @@ def _historial_permite_filtrar(historial, hoy=None):
                 raise ValueError(
                     f"El historial contiene un mes inválido: {nombre_mes!r}."
                 )
-            if resultado in (0, "0", False):
-                diferencia_meses = (
-                    (fecha_actual.year - anio) * 12 + fecha_actual.month - mes
-                )
-                if diferencia_meses < meses_desde_resultado_rojo:
-                    return False
-            elif resultado not in (1, "1", True):
+            if resultado not in (0, "0", False, 1, "1", True):
                 raise ValueError(
                     f"El resultado de historial para {nombre_mes} debe ser 0, 1 o null."
                 )
-            elif anio == fecha_actual.year and mes == fecha_actual.month:
+            resultados.append((anio, mes, int(resultado)))
+    return resultados
+
+
+def _historial_permite_filtrar(historial, hoy=None):
+    """Evita repetir el mes actual y respeta tres meses tras un resultado rojo."""
+    fecha_actual = hoy or date.today()
+    meses_desde_resultado_rojo = 3
+    for anio, mes, resultado in _leer_historial_mensual(historial):
+        if resultado == 0:
+            diferencia_meses = (
+                (fecha_actual.year - anio) * 12 + fecha_actual.month - mes
+            )
+            if diferencia_meses < meses_desde_resultado_rojo:
                 return False
+        elif anio == fecha_actual.year and mes == fecha_actual.month:
+            return False
 
     return True
+
+
+def _prioridad_historial_verde(historial):
+    """Devuelve el mes del verde más reciente para ordenar clientes primero."""
+    return max(
+        (
+            anio * 12 + mes
+            for anio, mes, resultado in _leer_historial_mensual(historial)
+            if resultado == 1
+        ),
+        default=0,
+    )
 
 
 def obtener_pendientes(excluir_dnis=None, cantidad=2):
@@ -172,7 +191,10 @@ def obtener_pendientes(excluir_dnis=None, cantidad=2):
 
     filas = sorted(
         filas_por_dni.values(),
-        key=lambda fila: _monto_numerico(fila.get("monto")),
+        key=lambda fila: (
+            _prioridad_historial_verde(fila.get("historial")),
+            _monto_numerico(fila.get("monto")),
+        ),
         reverse=True,
     )
     return filas[:cantidad]

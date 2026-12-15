@@ -69,6 +69,11 @@ filtrado hasta que hayan pasado tres meses desde ese mes; un resultado verde
 (`1`) evita repetir el filtro ese mes, pero no se interpreta como confirmación
 de que se desembolsó un préstamo.
 
+Entre los clientes elegibles, primero se envían los que tengan un resultado
+verde (`1`) previo en `historial`; entre ellos se prioriza el verde más reciente
+y luego el monto. El automatizador actualiza `estado` al filtrar o registrar,
+pero no escribe por sí mismo los resultados rojo/verde en `historial`.
+
 Los clientes sin un número de teléfono peruano válido se omiten y nunca se
 envían a Fuvex para filtrar o registrar.
 

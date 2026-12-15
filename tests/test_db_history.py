@@ -111,6 +111,79 @@ class HistorialClienteTests(unittest.TestCase):
         self.assertEqual([cliente["dni"] for cliente in clientes], ["45678901"])
         self.assertEqual(clientes[0]["celular"], "987654321")
 
+    def test_pending_clients_prioritize_green_history_over_amount(self):
+        hoy = date.today()
+        mes_verde = hoy.month - 1 or 12
+        anio_verde = hoy.year if hoy.month > 1 else hoy.year - 1
+        nombres_meses = (
+            "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+            "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre",
+            "Diciembre",
+        )
+        rows = [
+            {
+                "dni": "12345678",
+                "nombre": "Mayor monto sin verde",
+                "celular": "987654321",
+                "monto": 20000,
+                "historial": None,
+            },
+            {
+                "dni": "23456789",
+                "nombre": "Verde anterior",
+                "celular": "987654321",
+                "monto": 5000,
+                "historial": {
+                    str(anio_verde): {nombres_meses[mes_verde - 1]: 1}
+                },
+            },
+        ]
+
+        class FakeQuery:
+            def select(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def gte(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def lte(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def order(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def is_(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def eq(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def range(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def execute(self):
+                return SimpleNamespace(data=rows)
+
+        class FakeSupabase:
+            def table(self, _table):
+                del _table
+                return FakeQuery()
+
+        with patch.object(db, "supabase", FakeSupabase()):
+            clientes = db.obtener_pendientes(cantidad=10)
+
+        self.assertEqual(
+            [cliente["dni"] for cliente in clientes],
+            ["23456789", "12345678"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
