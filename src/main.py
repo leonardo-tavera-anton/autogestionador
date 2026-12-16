@@ -14,7 +14,12 @@ from src.heylocate_helper import consultar_operadora
 load_dotenv()
 load_dotenv(".env.local", override=False)
 
-from src.db import actualizar_estado_dni, obtener_pendiente_por_dni, obtener_pendientes
+from src.db import (
+    actualizar_estado_dni,
+    actualizar_resultado_filtro,
+    obtener_pendiente_por_dni,
+    obtener_pendientes,
+)
 from src.scraper import (
     FILTER_LIST_URL,
     FILTER_URL,
@@ -32,6 +37,7 @@ from src.scraper import (
     SesionFuvexExpiradaError,
     abrir_pagina,
     dnis_con_filtro_correcto,
+    extraer_tarjeta_resultado_filtro,
     esperar_cierre_dialogo_fuvex,
     filtrar_dni,
     registrar_prospecto,
@@ -1120,13 +1126,44 @@ async def _ejecutar_una_vez(cuenta: CuentaFuvex):
                         break
                     dnis_enviados_en_esta_sesion.add(cliente_dni)
                     try:
-                        await asyncio.to_thread(
-                            actualizar_estado_dni, cliente_dni, "filtrado"
+                        resultado = await extraer_tarjeta_resultado_filtro(
+                            pagina_filtro, cliente_dni
                         )
+                        if resultado is None:
+                            await asyncio.to_thread(
+                                actualizar_estado_dni, cliente_dni, "filtrado"
+                            )
+                            print(
+                                f"[!] Fuvex recibió el filtro de {cliente_dni}, "
+                                "pero no encontré su tarjeta para sincronizar monto, "
+                                "cuota, deuda, estado e historial en Supabase."
+                            )
+                        else:
+                            await asyncio.to_thread(
+                                actualizar_resultado_filtro,
+                                cliente_dni,
+                                resultado,
+                            )
+                            print(
+                                f"[*] Resultado de {cliente_dni} guardado en Supabase: "
+                                f"{resultado['estado']}, monto "
+                                f"{resultado['monto']}, cuota {resultado['cuota']}, "
+                                f"deuda {resultado['deuda']}."
+                            )
                     except Exception as exc:
+                        try:
+                            await asyncio.to_thread(
+                                actualizar_estado_dni, cliente_dni, "filtrado"
+                            )
+                        except Exception as error_estado:
+                            print(
+                                f"[!] Tampoco pude marcar {cliente_dni} como filtrado "
+                                f"en Supabase: {error_estado}"
+                            )
                         print(
-                            f"[!] Fuvex recibio el filtro de {cliente_dni}, pero no pude "
-                            f"actualizar Supabase: {exc}. No lo reenviere en esta sesion."
+                            f"[!] Fuvex recibió el filtro de {cliente_dni}, pero no "
+                            f"pude sincronizar el resultado en Supabase: {exc}. "
+                            "No lo reenviaré en esta sesión."
                         )
                     print("[*] Filtro enviado; el resultado queda en Lista_Filtros_F.")
 

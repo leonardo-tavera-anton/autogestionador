@@ -1,7 +1,7 @@
 import re
 import time
 import unicodedata
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -85,6 +85,109 @@ _COLA_ESPERA_LLENA_RE = re.compile(
 def _normalizar(texto):
     texto = unicodedata.normalize("NFKD", str(texto or "").upper())
     return "".join(caracter for caracter in texto if not unicodedata.combining(caracter))
+
+
+def _numero_tarjeta(texto, etiqueta):
+    coincidencia = re.search(
+        rf"\b{etiqueta}\s*:?\s*(?:S/?\.?\s*)?([\d.,]+)",
+        _normalizar(texto),
+    )
+    if not coincidencia:
+        return None
+
+    valor = coincidencia.group(1)
+    if "," in valor and "." in valor:
+        if valor.rfind(",") > valor.rfind("."):
+            valor = valor.replace(".", "").replace(",", ".")
+        else:
+            valor = valor.replace(",", "")
+    elif "," in valor:
+        grupos = valor.split(",")
+        valor = (
+            "".join(grupos)
+            if len(grupos[-1]) == 3
+            else ".".join(grupos)
+        )
+    elif valor.count(".") > 1:
+        grupos = valor.split(".")
+        valor = (
+            "".join(grupos)
+            if len(grupos[-1]) == 3
+            else ".".join(grupos[:-1]) + "." + grupos[-1]
+        )
+    try:
+        return float(valor)
+    except ValueError:
+        return None
+
+
+def parsear_tarjeta_resultado_filtro(texto):
+    """Extrae los datos de una tarjeta de resultado Fuvex."""
+    normalizado = _normalizar(texto)
+    dni = re.search(r"\bDNI\s*:?\s*(?:DNI\s*)?(\d{8})\b", normalizado)
+    validacion = re.search(
+        r"\bVALIDACION\s*:?\s*(CORRECTO|INCORRECTO)\b", normalizado
+    )
+    if not dni or not validacion:
+        return None
+
+    fecha = None
+    coincidencia_fecha = re.search(
+        r"\bFECHA\s+FILTRO\s*:?\s*(\d{4}-\d{2}-\d{2})", normalizado
+    )
+    if coincidencia_fecha:
+        try:
+            fecha = datetime.strptime(
+                coincidencia_fecha.group(1), "%Y-%m-%d"
+            ).date()
+        except ValueError:
+            fecha = None
+
+    es_correcto = validacion.group(1) == "CORRECTO"
+    return {
+        "dni": dni.group(1),
+        "monto": _numero_tarjeta(texto, "PRESTAMO\\s+MAXIMO"),
+        "cuota": _numero_tarjeta(texto, "CUOTA"),
+        "deuda": _numero_tarjeta(texto, "DEUDA"),
+        "estado": "aplica" if es_correcto else "no aplica",
+        "resultado_historial": 1 if es_correcto else 0,
+        "fecha": fecha or date.today(),
+    }
+
+
+async def extraer_tarjeta_resultado_filtro(page, dni):
+    """Busca la tarjeta Fuvex asociada al DNI recién consultado."""
+    dni_buscado = str(dni).strip()
+    for intento in range(5):
+        tarjetas = await page.locator("div, article, section, li").evaluate_all(
+            """elements => {
+                const matches = elements.filter(element => {
+                    const text = element.innerText || '';
+                    return /FECHA\\s+FILTRO/i.test(text)
+                        && /\\bDNI\\b/i.test(text)
+                        && /VALIDACI[OÓ]N/i.test(text);
+                });
+                const matchingSet = new Set(matches);
+                return matches
+                    .filter(element => !Array.from(element.children)
+                        .some(child => matchingSet.has(child)))
+                    .map(element => element.innerText || '');
+            }"""
+        )
+        coincidencias = [
+            tarjeta
+            for texto in tarjetas
+            if (tarjeta := parsear_tarjeta_resultado_filtro(texto))
+            and tarjeta["dni"] == dni_buscado
+        ]
+        if coincidencias:
+            return max(
+                coincidencias,
+                key=lambda tarjeta: tarjeta["fecha"],
+            )
+        if intento < 4:
+            await page.wait_for_timeout(500)
+    return None
 
 
 def _cliente_omitido(texto):

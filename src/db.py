@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import unicodedata
@@ -65,6 +66,20 @@ _MESES_HISTORIAL = {
     "noviembre": 11,
     "diciembre": 12,
 }
+_NOMBRES_MESES = (
+    "Enero",
+    "Febrero",
+    "Marzo",
+    "Abril",
+    "Mayo",
+    "Junio",
+    "Julio",
+    "Agosto",
+    "Septiembre",
+    "Octubre",
+    "Noviembre",
+    "Diciembre",
+)
 
 
 def _leer_historial_mensual(historial):
@@ -140,7 +155,7 @@ def obtener_pendientes(excluir_dnis=None, cantidad=2):
         return []
     excluir_dnis = excluir_dnis or set()
     filas_por_dni = {}
-    estados_sin_procesar = (None, "None", "pendiente")
+    estados_sin_procesar = (None, "None", "pendiente", "no aplica")
 
     for estado in estados_sin_procesar:
         inicio = 0
@@ -202,7 +217,7 @@ def obtener_pendientes(excluir_dnis=None, cantidad=2):
 
 def obtener_pendiente_por_dni(dni):
     """Busca la fila aun no procesada asociada a un filtro verde existente."""
-    for estado in (None, "None", "pendiente", "filtrado"):
+    for estado in (None, "None", "pendiente", "filtrado", "aplica"):
         consulta = (
             supabase.table("clientes")
             .select("dni,nombre,celular,monto,estado")
@@ -239,3 +254,67 @@ def actualizar_estado_dni(dni, estado):
     )
     if not respuesta.data:
         raise RuntimeError("No se actualizo la fila; confirma que el DNI exista en Supabase.")
+
+
+def actualizar_resultado_filtro(dni, resultado):
+    """Guarda en Supabase el resultado mensual y los datos visibles de Fuvex."""
+    resultado_historial = resultado.get("resultado_historial")
+    estado = resultado.get("estado")
+    fecha = resultado.get("fecha")
+    if resultado_historial not in (0, 1) or estado not in {"aplica", "no aplica"}:
+        raise ValueError("El resultado de Fuvex no contiene una validación reconocida.")
+    if not isinstance(fecha, date):
+        raise ValueError("El resultado de Fuvex no contiene una fecha válida.")
+
+    consulta = (
+        supabase.table("clientes")
+        .select("historial")
+        .eq("dni", str(dni).strip())
+        .limit(1)
+        .execute()
+    )
+    filas = consulta.data
+    if not isinstance(filas, list) or not filas:
+        raise RuntimeError(f"No se encontró el DNI {dni} en Supabase.")
+    historial = filas[0].get("historial")
+    if isinstance(historial, str):
+        try:
+            historial = json.loads(historial)
+        except json.JSONDecodeError as exc:
+            raise ValueError("El historial del cliente no contiene JSON válido.") from exc
+    if historial is None:
+        historial = {}
+    if not isinstance(historial, dict):
+        raise ValueError("El historial del cliente debe ser un objeto JSON.")
+
+    meses = historial.setdefault(str(fecha.year), {})
+    if not isinstance(meses, dict):
+        raise ValueError(f"El historial del año {fecha.year} debe ser un objeto JSON.")
+    nombre_mes = next(
+        (
+            existente
+            for existente in meses
+            if _MESES_HISTORIAL.get(_normalizar_mes(existente)) == fecha.month
+        ),
+        _NOMBRES_MESES[fecha.month - 1],
+    )
+    meses[nombre_mes] = resultado_historial
+
+    actualizacion = {"estado": estado, "historial": historial}
+    for campo in ("monto", "cuota", "deuda"):
+        valor = resultado.get(campo)
+        if valor is not None:
+            numero = float(valor)
+            if not math.isfinite(numero):
+                raise ValueError(f"El valor de {campo} no es un número finito.")
+            actualizacion[campo] = numero
+
+    respuesta = (
+        supabase.table("clientes")
+        .update(actualizacion)
+        .eq("dni", str(dni).strip())
+        .select("dni")
+        .execute()
+    )
+    if not respuesta.data:
+        raise RuntimeError(f"No se pudo guardar el resultado del DNI {dni} en Supabase.")

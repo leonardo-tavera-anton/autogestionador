@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from src import db
 from src.db import _historial_permite_filtrar
+from src.scraper import parsear_tarjeta_resultado_filtro
 
 
 class HistorialClienteTests(unittest.TestCase):
@@ -182,6 +183,130 @@ class HistorialClienteTests(unittest.TestCase):
         self.assertEqual(
             [cliente["dni"] for cliente in clientes],
             ["23456789", "12345678"],
+        )
+
+    def test_green_fuvex_card_parses_fields_for_supabase(self):
+        tarjeta = """
+        FECHA FILTRO: 2026-12-15 14:20:35
+        DNI: DNI 47250157
+        NOMBRE: CLIENTE DE PRUEBA
+        VALIDACIÓN: CORRECTO
+        PRÉSTAMO MÁXIMO: 44,719
+        ABONO NETO: 36,936.75
+        CUOTA: 976.16
+        PLAZO: 060
+        DEUDA: 7,782.25
+        """
+
+        resultado = parsear_tarjeta_resultado_filtro(tarjeta)
+
+        self.assertEqual(resultado["dni"], "47250157")
+        self.assertEqual(resultado["monto"], 44719.0)
+        self.assertEqual(resultado["cuota"], 976.16)
+        self.assertEqual(resultado["deuda"], 7782.25)
+        self.assertEqual(resultado["estado"], "aplica")
+        self.assertEqual(resultado["resultado_historial"], 1)
+        self.assertEqual(resultado["fecha"], date(2026, 12, 15))
+
+    def test_red_fuvex_card_keeps_missing_financial_values_empty(self):
+        tarjeta = """
+        FECHA FILTRO: 2026-12-15 13:39:41
+        DNI: 70545320
+        VALIDACION: INCORRECTO
+        OBS ERROR: NO PROCEDE
+        DEUDA: 28,850.15
+        """
+
+        resultado = parsear_tarjeta_resultado_filtro(tarjeta)
+
+        self.assertEqual(resultado["dni"], "70545320")
+        self.assertIsNone(resultado["monto"])
+        self.assertIsNone(resultado["cuota"])
+        self.assertEqual(resultado["deuda"], 28850.15)
+        self.assertEqual(resultado["estado"], "no aplica")
+        self.assertEqual(resultado["resultado_historial"], 0)
+
+    def test_fuvex_card_number_parser_handles_decimal_comma(self):
+        tarjeta = """
+        DNI: 47250157
+        VALIDACION: CORRECTO
+        PRESTAMO MAXIMO: 1.234,56
+        CUOTA: 12,50
+        DEUDA: 0
+        """
+
+        resultado = parsear_tarjeta_resultado_filtro(tarjeta)
+
+        self.assertEqual(resultado["monto"], 1234.56)
+        self.assertEqual(resultado["cuota"], 12.5)
+        self.assertEqual(resultado["deuda"], 0.0)
+
+    def test_fuvex_card_with_unrecognized_validation_is_not_saved(self):
+        self.assertIsNone(
+            parsear_tarjeta_resultado_filtro(
+                "DNI: 47250157\nVALIDACION: PENDIENTE"
+            )
+        )
+
+    def test_update_fuvex_result_merges_history_and_only_present_amounts(self):
+        class FakeQuery:
+            def __init__(self):
+                self.payload = None
+                self.executions = 0
+
+            def select(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def eq(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def limit(self, *_args, **_kwargs):
+                del _args, _kwargs
+                return self
+
+            def update(self, payload):
+                self.payload = payload
+                return self
+
+            def execute(self):
+                self.executions += 1
+                if self.executions == 1:
+                    return SimpleNamespace(
+                        data=[{"historial": {"2026": {"Noviembre": 1}}}]
+                    )
+                return SimpleNamespace(data=[{"dni": "47250157"}])
+
+        class FakeSupabase:
+            def __init__(self):
+                self.query = FakeQuery()
+
+            def table(self, _table):
+                del _table
+                return self.query
+
+        fake_supabase = FakeSupabase()
+        resultado = {
+            "dni": "47250157",
+            "monto": None,
+            "cuota": None,
+            "deuda": 28850.15,
+            "estado": "no aplica",
+            "resultado_historial": 0,
+            "fecha": date(2026, 12, 15),
+        }
+
+        with patch.object(db, "supabase", fake_supabase):
+            db.actualizar_resultado_filtro("47250157", resultado)
+
+        self.assertEqual(
+            fake_supabase.query.payload,
+            {
+                "estado": "no aplica",
+                "historial": {"2026": {"Noviembre": 1, "Diciembre": 0}},
+                "deuda": 28850.15,
+            },
         )
 
 

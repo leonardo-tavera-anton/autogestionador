@@ -43,8 +43,11 @@ haya desembolsado un préstamo.
 
 Entre los clientes elegibles, se priorizan los que tengan un verde (1) previo
 en historial, empezando por el verde más reciente y luego por monto. El programa
-actualiza estado al filtrar o registrar, pero no escribe los resultados
-rojo/verde en historial.
+lee la tarjeta de Fuvex después de cada filtro confirmado y actualiza Supabase:
+monto (préstamo máximo), cuota, deuda, estado aplica/no aplica e historial del
+mes. Si la tarjeta no muestra monto o cuota, conserva los valores anteriores.
+Si no encuentra la tarjeta, avisa y marca el DNI como filtrado para no reenviarlo
+inmediatamente.
 
 Los clientes sin un número de teléfono peruano válido se omiten; nunca se envían
 a Fuvex para filtrar ni registrar.

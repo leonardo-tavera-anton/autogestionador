@@ -71,8 +71,14 @@ de que se desembolsó un préstamo.
 
 Entre los clientes elegibles, primero se envían los que tengan un resultado
 verde (`1`) previo en `historial`; entre ellos se prioriza el verde más reciente
-y luego el monto. El automatizador actualiza `estado` al filtrar o registrar,
-pero no escribe por sí mismo los resultados rojo/verde en `historial`.
+y luego el monto.
+
+Después de cada filtro confirmado, lee la tarjeta de Fuvex asociada al DNI y
+actualiza en Supabase `monto` (préstamo máximo), `cuota`, `deuda`, `estado`
+(`aplica`/`no aplica`) y el resultado del mes en `historial`. Si la tarjeta roja
+no muestra monto o cuota, conserva los valores que ya estaban guardados. Si no
+encuentra la tarjeta, lo informa y marca el DNI como `filtrado` para evitar
+reenviarlo inmediatamente.
 
 Los clientes sin un número de teléfono peruano válido se omiten y nunca se
 envían a Fuvex para filtrar o registrar.
