@@ -215,6 +215,64 @@ def obtener_pendientes(excluir_dnis=None, cantidad=2):
     return filas[:cantidad]
 
 
+def obtener_aplicas_no_registrados(excluir_dnis=None, cantidad=50):
+    """Obtiene clientes cuyo filtro ya dio aplica pero que aun no se registraron.
+
+    Sirve de fallback cuando la lista de Fuvex no se puede leer por scraping,
+    para que los prospectos aprobados no se queden acumulados sin registrar.
+    """
+    if cantidad <= 0:
+        return []
+    excluir_dnis = excluir_dnis or set()
+    filas_por_dni = {}
+    estados_aplica = ("aplica",)
+
+    for estado in estados_aplica:
+        inicio = 0
+        while True:
+            consulta = (
+                supabase.table("clientes")
+                .select("dni,nombre,celular,monto,estado,historial")
+                .eq("estado", estado)
+                .gte("monto", MONTO_MINIMO)
+                .lte("monto", 99999)
+                .order("monto", desc=True)
+                .order("dni")
+            )
+            respuesta = consulta.range(inicio, inicio + 99).execute()
+            datos = respuesta.data
+            pagina = datos if isinstance(datos, list) else []
+            for fila in pagina:
+                if not isinstance(fila, dict):
+                    continue
+                dni = str(fila.get("dni", "")).strip()
+                celular = _celular_peruano(fila.get("celular"))
+                nombre = str(fila.get("nombre", "")).strip()
+                if (
+                    re.fullmatch(r"\d{8}", dni)
+                    and celular is not None
+                    and nombre.lower() not in {"", "none", "null"}
+                    and dni not in excluir_dnis
+                ):
+                    if dni not in filas_por_dni:
+                        fila = dict(fila)
+                        fila["celular"] = celular
+                        filas_por_dni[dni] = fila
+            if len(pagina) < 100:
+                break
+            inicio += 100
+
+    filas = sorted(
+        filas_por_dni.values(),
+        key=lambda fila: (
+            _prioridad_historial_verde(fila.get("historial")),
+            _monto_numerico(fila.get("monto")),
+        ),
+        reverse=True,
+    )
+    return filas[:cantidad]
+
+
 def obtener_pendiente_por_dni(dni):
     """Busca la fila aun no procesada asociada a un filtro verde existente."""
     for estado in (None, "None", "pendiente", "filtrado", "aplica"):

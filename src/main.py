@@ -17,6 +17,7 @@ load_dotenv(".env.local", override=False)
 from src.db import (
     actualizar_estado_dni,
     actualizar_resultado_filtro,
+    obtener_aplicas_no_registrados,
     obtener_pendiente_por_dni,
     obtener_pendientes,
 )
@@ -674,35 +675,52 @@ async def proceso_registros(
     antes_de_enviar,
     sesion_requerida,
 ):
-    """Revisa aprobados y registra prospectos de forma independiente."""
+    """Revisa aprobados y registra prospectos de forma independiente.
+
+    Fuente principal: Supabase (clientes con estado "aplica" que aun no se
+    registraron). La lista de Fuvex se usa como referencia opcional, nunca como
+    requisito indispensable. Cada cliente que falle se omite y se sigue con el
+    siguiente para que nada se quede acumulado ni trabe el avance.
+    """
     dnis_verdes_atendidos = set()
     while True:
         try:
             await esperar_sesion_fuvex(browser, sesion_requerida, session_lock)
-            pagina_lista = await abrir_pagina_con_sesion(
-                pagina_lista,
-                browser,
-                FILTER_LIST_URL,
-                "lista_filtros_f.php",
-                recargar=True,
-                session_lock=session_lock,
-                sesion_requerida=sesion_requerida,
-            )
-            dnis_verdes = await dnis_con_filtro_correcto(pagina_lista)
-            dnis_aprobados.update(dnis_verdes)
             registro_inicializado.set()
-            filas_verdes = []
-            for dni in dnis_verdes:
-                if dni in dnis_verdes_atendidos:
-                    continue
-                fila = await asyncio.to_thread(obtener_pendiente_por_dni, dni)
-                if fila:
-                    filas_verdes.append(fila)
-                if len(filas_verdes) == 2:
-                    break
+
+            # Referencia opcional de Fuvex: si la tabla esta disponible, anotamos
+            # los DNI verdes, pero no los exigimos para registrar.
+            try:
+                pagina_lista = await abrir_pagina_con_sesion(
+                    pagina_lista,
+                    browser,
+                    FILTER_LIST_URL,
+                    "lista_filtros_f.php",
+                    recargar=True,
+                    session_lock=session_lock,
+                    sesion_requerida=sesion_requerida,
+                )
+                dnis_verdes = await dnis_con_filtro_correcto(pagina_lista)
+                dnis_aprobados.update(dnis_verdes)
+                if dnis_verdes:
+                    print(
+                        f"[*] Fuvex reporte {len(dnis_verdes)} filtros marcados como validos."
+                    )
+            except Exception as exc:
+                print(f"[!] No se pudo leer la lista de Fuvex; se usara Supabase: {exc}")
+
+            # Fuente principal: aplicas pendientes en Supabase.
+            filas_para_registrar = await asyncio.to_thread(
+                obtener_aplicas_no_registrados,
+                dnis_verdes_atendidos,
+                cantidad=50,
+            )
+            if not isinstance(filas_para_registrar, list):
+                filas_para_registrar = [filas_para_registrar] if filas_para_registrar else []
+
             print(
-                f"[*] Proceso de registro: {len(dnis_verdes)} filtros aprobados; "
-                f"{len(filas_verdes)} clientes pendientes."
+                f"[*] Proceso de registro: {len(filas_para_registrar)} "
+                "clientes pendientes de registrar."
             )
         except SesionFuvexExpiradaError as exc:
             sesion_requerida.set()
@@ -718,7 +736,7 @@ async def proceso_registros(
             raise
         except Exception as exc:
             registro_inicializado.set()
-            print(f"[!] No pude revisar filtros aprobados: {exc}")
+            print(f"[!] No pudo revisar aplicas pendientes: {exc}")
             await asyncio.sleep(intervalo_revision)
             continue
 
@@ -728,15 +746,19 @@ async def proceso_registros(
             "CLARO": "Claro",
             "BITEL": "Bitel",
         }
-        for cliente in filas_verdes:
+        for cliente in filas_para_registrar:
             dni = str(cliente["dni"]).strip()
+            if dni in dnis_verdes_atendidos:
+                continue
+
+            # Consultar operadora: si falla, se usa Bitel sin trabarse.
             try:
                 operador_detectado = await consultar_operadora(
                     pagina_operadora, cliente.get("celular", "")
                 )
             except Exception as exc:
                 print(
-                    f"[!] No pude verificar la operadora del DNI {dni}: {exc}. "
+                    f"[!] No se pudo verificar la operadora del DNI {dni}: {exc}. "
                     "Se registrara como Bitel."
                 )
                 operador_detectado = "DESCONOCIDA"
@@ -779,13 +801,17 @@ async def proceso_registros(
                 )
                 continue
             except RegistroRechazadoError as exc:
-                print(f"[!] {exc}; se revisara de nuevo en el siguiente ciclo.")
+                dnis_verdes_atendidos.add(dni)
+                print(
+                    f"[!] {exc}; se omite el DNI {dni} y no se reintentara en "
+                    "esta sesion para evitar bloquear el avance."
+                )
                 continue
             except ConfirmacionExitoAnteriorError as exc:
                 dnis_verdes_atendidos.add(dni)
                 print(
-                    f"[!] {exc} No marcaré ni enviaré automáticamente el DNI {dni}; "
-                    "verifica en la lista de ventas a qué prospecto corresponde."
+                    f"[!] {exc} No se puede atribuir a este DNI; verifica en "
+                    "la lista de ventas a qué prospecto corresponde."
                 )
                 try:
                     pagina_registro = await abrir_pagina_con_sesion(
@@ -805,8 +831,11 @@ async def proceso_registros(
                     )
                 continue
             except RegistroBloqueadoPorDialogoError as exc:
-                print(f"[!] {exc}")
-                await esperar_cierre_dialogo_fuvex(pagina_registro)
+                dnis_verdes_atendidos.add(dni)
+                print(
+                    f"[!] {exc} Se omite el DNI {dni} y se continua con el "
+                    "siguiente para no trabar el avance."
+                )
                 continue
             except SesionFuvexExpiradaError as exc:
                 dnis_verdes_atendidos.add(dni)
@@ -820,17 +849,17 @@ async def proceso_registros(
             except RegistroSinConfirmarError as exc:
                 dnis_verdes_atendidos.add(dni)
                 print(
-                    f"[!] {exc}. No lo reintentare durante esta ejecucion para "
-                    "evitar un posible registro duplicado; verifica el resultado en Fuvex."
+                    f"[!] {exc} Se omite el DNI {dni} y se continua con el "
+                    "siguiente para no trabar el avance. Verifica el resultado en Fuvex."
                 )
-                await esperar_cierre_dialogo_fuvex(pagina_registro)
                 continue
             except ContextoNavegadorCerradoError:
                 raise
             except GoogleLoginManualRequeridoError:
                 raise
             except Exception as exc:
-                print(f"[!] Fallo el registro del DNI {dni}: {exc}")
+                dnis_verdes_atendidos.add(dni)
+                print(f"[!] Fallo el registro del DNI {dni}: {exc}. Se omite y se continua.")
                 continue
 
             if registrado:
@@ -864,7 +893,11 @@ async def proceso_registros(
                         "antes del siguiente registro."
                     )
             else:
-                print(f"[!] Fuvex no confirmo el registro de {dni}; se revisara de nuevo.")
+                dnis_verdes_atendidos.add(dni)
+                print(
+                    f"[!] Fuvex no confirmo el registro de {dni}; se omite y "
+                    "no se reintentara en esta sesion para no trabar el avance."
+                )
 
         await asyncio.sleep(intervalo_revision)
 
@@ -1144,6 +1177,8 @@ async def _ejecutar_una_vez(cuenta: CuentaFuvex):
                                 cliente_dni,
                                 resultado,
                             )
+                            if resultado.get("estado") == "aplica":
+                                dnis_aprobados.add(cliente_dni)
                             print(
                                 f"[*] Resultado de {cliente_dni} guardado en Supabase: "
                                 f"{resultado['estado']}, monto "
