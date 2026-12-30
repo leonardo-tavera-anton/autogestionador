@@ -530,7 +530,9 @@ async def enviar_filtro_con_espera(
     antes_de_enviar=None,
     sesion_requerida=None,
 ):
-    """Reintenta el mismo DNI cada minuto si la cola de Fuvex esta llena."""
+    """Reintenta el mismo DNI si la cola de Fuvex esta llena, sin trabarse indefinidamente."""
+    max_reintentos = int(os.getenv("FUVEX_MAX_COLA_REINTENTOS", "5"))
+    reintentos = 0
     while True:
         print(f"[*] Recargando el formulario antes del filtro para {dni}.")
         page = await abrir_pagina_con_sesion(
@@ -546,9 +548,16 @@ async def enviar_filtro_con_espera(
             await filtrar_dni(page, dni, antes_de_enviar)
             return page
         except ColaEsperaLlenaError as exc:
+            reintentos += 1
+            if reintentos > max_reintentos:
+                print(
+                    f"[!] Cola de espera llena tras {max_reintentos} reintentos "
+                    f"para {dni}; se omite y se continua con el siguiente: {exc}"
+                )
+                raise
             print(
                 f"[!] La cola de espera de Fuvex esta llena para {dni}: {exc}. "
-                "No se marcara como enviado; recargare y reintentare en 60 segundos."
+                f"Reintento {reintentos}/{max_reintentos} en 60 segundos."
             )
             await asyncio.sleep(60)
 
@@ -777,6 +786,7 @@ async def proceso_registros(
                     browser,
                     REGISTRO_URL,
                     "registro_prospecto_bn.php",
+                    recargar=True,
                     session_lock=session_lock,
                     sesion_requerida=sesion_requerida,
                 )
@@ -1133,6 +1143,7 @@ async def _ejecutar_una_vez(cuenta: CuentaFuvex):
                     except Exception as exc:
                         if isinstance(exc, ContextoNavegadorCerradoError):
                             raise
+                        dnis_enviados_en_esta_sesion.add(cliente_dni)
                         fallos_navegacion += 1
                         intento_cerrado = (
                             "Target page, context or browser has been closed"
@@ -1147,16 +1158,10 @@ async def _ejecutar_una_vez(cuenta: CuentaFuvex):
                                     "Reabre Brave y reinicia el programa."
                                 ) from error_pestana
                         print(
-                            f"[!] No se abrio la pagina de filtro para {cliente_dni}; "
-                            f"se reintentara en el siguiente ciclo: {exc}"
+                            f"[!] No se pudo filtrar {cliente_dni}; se omite y se "
+                            f"continua con el siguiente: {exc}"
                         )
-                        espera = min(30 * (2 ** min(fallos_navegacion - 1, 4)), 480)
-                        print(
-                            f"[*] Pausa de {espera} segundos antes de volver a "
-                            "consultar Fuvex."
-                        )
-                        await asyncio.sleep(espera)
-                        break
+                        continue
                     dnis_enviados_en_esta_sesion.add(cliente_dni)
                     try:
                         resultado = await extraer_tarjeta_resultado_filtro(
